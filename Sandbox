@@ -1,0 +1,174 @@
+import React, { useState } from "react";
+import Papa from "papaparse";
+
+export default function SinaFPA() {
+  const [netSuiteData, setNetSuiteData] = useState([]);
+  const [billComData, setBillComData] = useState([]);
+  const [poMatchingData, setPOMatchingData] = useState([]);
+
+  // --- NetSuite CSV Upload ---
+  const handleNetSuiteCSVUpload = (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        const rawData = results.data;
+
+        const normalized = rawData.map((row) => ({
+          id: row["PO #"] || row["Transaction ID"],
+          vendor: row["Vendor"] || "Unknown Vendor",
+          poAmount: parseFloat(row["PO Amount"]) || 0,
+          invoiceAmount: parseFloat(row["Invoice Amount"] || 0),
+          paidAmount: parseFloat(row["Paid Amount"]) || 0,
+          status: row["Status"] || "Open",
+          department: row["Department"] || "Unassigned",
+          category: row["Category"] || "Uncategorized",
+          description: row["Memo"] || "",
+        }));
+
+        setNetSuiteData(normalized);
+        reconcileData(normalized, billComData);
+      },
+    });
+  };
+
+  // --- Bill.com CSV Upload ---
+  const handleBillComCSVUpload = (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        const rawData = results.data;
+
+        const normalized = rawData.map((row) => ({
+          id: row["PO #"] || row["Invoice #"] || row["Bill ID"],
+          vendor: row["Vendor"] || "Unknown Vendor",
+          poAmount: parseFloat(row["PO Amount"]) || 0,
+          invoiceAmount: parseFloat(row["Invoice Amount"] || row["Amount"]) || 0,
+          paidAmount: parseFloat(row["Paid Amount"]) || 0,
+          status: row["Status"] || "Open",
+          dueDate: row["Due Date"] || null,
+          paidDate: row["Paid Date"] || null,
+          department: row["Department"] || "Unassigned",
+          category: row["Category"] || "Uncategorized",
+          description: row["Memo"] || "",
+        }));
+
+        setBillComData(normalized);
+        reconcileData(netSuiteData, normalized);
+      },
+    });
+  };
+
+  // --- Reconciliation Logic ---
+  const reconcileData = (netsuite, billcom) => {
+    // Combine by PO # + Vendor
+    const combined = [];
+
+    const allKeys = new Set([
+      ...netsuite.map((n) => `${n.id}-${n.vendor}`),
+      ...billcom.map((b) => `${b.id}-${b.vendor}`),
+    ]);
+
+    allKeys.forEach((key) => {
+      const [poId, vendor] = key.split("-");
+      const nsMatch = netsuite.find((n) => `${n.id}-${n.vendor}` === key) || {};
+      const bcMatch = billcom.find((b) => `${b.id}-${b.vendor}` === key) || {};
+
+      const poAmount = nsMatch.poAmount || bcMatch.poAmount || 0;
+      const invoiceAmount = nsMatch.invoiceAmount || bcMatch.invoiceAmount || 0;
+      const paidAmount = nsMatch.paidAmount || bcMatch.paidAmount || 0;
+
+      combined.push({
+        id: poId,
+        vendor,
+        poAmount,
+        invoiceAmount,
+        paidAmount,
+        variance: poAmount - invoiceAmount,
+        outstandingAmount: invoiceAmount - paidAmount,
+        status: bcMatch.status || nsMatch.status || "Open",
+        department: nsMatch.department || bcMatch.department || "Unassigned",
+        category: nsMatch.category || bcMatch.category || "Uncategorized",
+        description: nsMatch.description || bcMatch.description || "",
+      });
+    });
+
+    setPOMatchingData(combined);
+  };
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto">
+      <h1 className="text-3xl font-bold mb-6">📊 Sina FP&A</h1>
+
+      {/* Upload Section */}
+      <div className="grid grid-cols-2 gap-6 mb-6">
+        <div className="p-4 border rounded-xl shadow">
+          <h2 className="font-semibold mb-2">Import NetSuite CSV</h2>
+          <input
+            type="file"
+            accept=".csv"
+            onChange={handleNetSuiteCSVUpload}
+            className="mt-2"
+          />
+        </div>
+        <div className="p-4 border rounded-xl shadow">
+          <h2 className="font-semibold mb-2">Import Bill.com CSV</h2>
+          <input
+            type="file"
+            accept=".csv"
+            onChange={handleBillComCSVUpload}
+            className="mt-2"
+          />
+        </div>
+      </div>
+
+      {/* Reconciliation Table */}
+      <h2 className="text-2xl font-semibold mb-4">PO Reconciliation</h2>
+      <table className="w-full border-collapse border text-sm">
+        <thead className="bg-gray-100">
+          <tr>
+            <th className="border p-2">PO #</th>
+            <th className="border p-2">Vendor</th>
+            <th className="border p-2">PO Amount</th>
+            <th className="border p-2">Invoice Amount</th>
+            <th className="border p-2">Paid Amount</th>
+            <th className="border p-2">Variance</th>
+            <th className="border p-2">Outstanding</th>
+            <th className="border p-2">Status</th>
+            <th className="border p-2">Department</th>
+            <th className="border p-2">Category</th>
+          </tr>
+        </thead>
+        <tbody>
+          {poMatchingData.map((row, idx) => (
+            <tr key={idx} className="hover:bg-gray-50">
+              <td className="border p-2">{row.id}</td>
+              <td className="border p-2">{row.vendor}</td>
+              <td className="border p-2">${row.poAmount.toFixed(2)}</td>
+              <td className="border p-2">${row.invoiceAmount.toFixed(2)}</td>
+              <td className="border p-2">${row.paidAmount.toFixed(2)}</td>
+              <td
+                className={`border p-2 ${
+                  row.variance !== 0 ? "text-red-500 font-semibold" : "text-green-600"
+                }`}
+              >
+                ${row.variance.toFixed(2)}
+              </td>
+              <td className="border p-2">${row.outstandingAmount.toFixed(2)}</td>
+              <td className="border p-2">{row.status}</td>
+              <td className="border p-2">{row.department}</td>
+              <td className="border p-2">{row.category}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
